@@ -7,14 +7,18 @@ const PANTRY_URL = (process.env.PANTRY_URL || 'http://127.0.0.1:8095').replace(/
 const MCP_HOST = process.env.MCP_HOST || '127.0.0.1';
 const MCP_PORT = Number(process.env.MCP_PORT || 8096);
 
-function setCorsHeaders(res) {
+function setCorsHeaders(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  const requestedHeaders = req.headers['access-control-request-headers'];
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, Mcp-Session-Id, X-Pantry-Email, X-Pantry-Password'
+    requestedHeaders
+      ? String(requestedHeaders)
+      : 'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, X-Pantry-Email, X-Pantry-Password'
   );
-  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version');
+  res.setHeader('Access-Control-Max-Age', '86400');
 }
 
 function sendJson(res, status, data) {
@@ -74,7 +78,7 @@ async function authenticateRequest(req) {
 }
 
 const httpServer = http.createServer(async (req, res) => {
-  setCorsHeaders(res);
+  setCorsHeaders(req, res);
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
