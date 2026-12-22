@@ -114,6 +114,14 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
   // Camera state
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameras, setCameras] = useState<{ id: string; label: string }[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('pantry_selected_camera_id') || '';
+    } catch {
+      return '';
+    }
+  });
   const [manualUpcInput, setManualUpcInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'warning' | 'info';
@@ -352,7 +360,50 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
     };
   }, [stopCamera]);
 
-  const startCamera = async () => {
+  const pickPreferredCamera = useCallback(
+    (devices: { id: string; label: string }[], preferredId?: string) => {
+      if (devices.length === 0) return '';
+      if (preferredId && devices.some((d) => d.id === preferredId)) return preferredId;
+      const rear = devices.find((d) => /back|rear|environment/i.test(d.label));
+      return (rear || devices[0]).id;
+    },
+    []
+  );
+
+  const refreshCameras = useCallback(
+    async (preferredId?: string) => {
+      try {
+        const devices = await Html5Qrcode.getCameras();
+        if (devices && devices.length > 0) {
+          const normalized = devices.map((d, idx) => ({
+            id: d.id,
+            label: d.label || `Camera ${idx + 1}`,
+          }));
+          setCameras(normalized);
+          setSelectedCameraId((prev) => {
+            const next = pickPreferredCamera(normalized, preferredId || prev);
+            try {
+              if (next) localStorage.setItem('pantry_selected_camera_id', next);
+            } catch {
+              // Ignore storage errors
+            }
+            return next;
+          });
+          return normalized;
+        }
+      } catch {
+        // Ignore enumeration errors (e.g. permissions not granted yet)
+      }
+      return [] as { id: string; label: string }[];
+    },
+    [pickPreferredCamera]
+  );
+
+  useEffect(() => {
+    refreshCameras();
+  }, [refreshCameras]);
+
+  const startCamera = async (cameraIdOverride?: string) => {
     setCameraError(null);
     try {
       await stopCamera();
@@ -362,21 +413,57 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
       });
       html5QrCodeRef.current = scanner;
 
-      await scanner.start(
-        { facingMode: 'environment' },
-        {
-          fps: 10,
-          qrbox: { width: 260, height: 140 },
-          aspectRatio: 1.5,
-        },
-        (decodedText) => {
-          processScannedUpcRef.current(decodedText);
-        },
-        () => {
-          // Frame without barcode
+      let cameraConfig: string | MediaTrackConstraints =
+        cameraIdOverride || selectedCameraId || '';
+
+      if (!cameraConfig) {
+        const discovered = await refreshCameras();
+        if (discovered.length > 0) {
+          cameraConfig = pickPreferredCamera(discovered);
+        } else {
+          cameraConfig = { facingMode: 'environment' };
         }
-      );
+      }
+
+      const scanConfig = {
+        fps: 10,
+        qrbox: { width: 260, height: 140 },
+        aspectRatio: 1.5,
+      };
+
+      try {
+        await scanner.start(
+          cameraConfig,
+          scanConfig,
+          (decodedText) => {
+            processScannedUpcRef.current(decodedText);
+          },
+          () => {
+            // Frame without barcode
+          }
+        );
+      } catch (primaryErr) {
+        // Fallback: if a specific/rear camera failed on desktop, try any available camera
+        if (typeof cameraConfig !== 'string') {
+          const fallbackDevices = await refreshCameras();
+          if (fallbackDevices.length === 0) throw primaryErr;
+          await scanner.start(
+            fallbackDevices[0].id,
+            scanConfig,
+            (decodedText) => {
+              processScannedUpcRef.current(decodedText);
+            },
+            () => {}
+          );
+          setSelectedCameraId(fallbackDevices[0].id);
+        } else {
+          throw primaryErr;
+        }
+      }
+
       setIsCameraActive(true);
+      // Re-enumerate so browser populates full camera labels after permission is granted
+      refreshCameras(typeof cameraConfig === 'string' ? cameraConfig : undefined);
     } catch (err: any) {
       setIsCameraActive(false);
       const isInsecureContext =
@@ -391,6 +478,18 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
           : err?.message ||
               'Could not access camera. Check camera permissions or use "Snap Barcode Photo" / manual entry.'
       );
+    }
+  };
+
+  const handleCameraChange = async (newCameraId: string) => {
+    setSelectedCameraId(newCameraId);
+    try {
+      localStorage.setItem('pantry_selected_camera_id', newCameraId);
+    } catch {
+      // Ignore storage errors
+    }
+    if (isCameraActive) {
+      await startCamera(newCameraId);
     }
   };
 
@@ -630,7 +729,7 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
                 {!isCameraActive ? (
                   <button
                     type="button"
-                    onClick={startCamera}
+                    onClick={() => startCamera()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
                   >
                     <Camera className="h-4 w-4" />
@@ -667,6 +766,37 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {cameras.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="upc-camera-select"
+                  className="text-[11px] font-semibold text-slate-500 shrink-0"
+                >
+                  Camera:
+                </label>
+                <select
+                  id="upc-camera-select"
+                  value={selectedCameraId}
+                  onChange={(e) => handleCameraChange(e.target.value)}
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  {cameras.map((cam) => (
+                    <option key={cam.id} value={cam.id}>
+                      {cam.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => refreshCameras()}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer shrink-0"
+                  title="Refresh available cameras"
+                >
+                  Refresh
+                </button>
+              </div>
+            )}
 
             {cameraError && (
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-2">
