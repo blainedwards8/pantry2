@@ -1,40 +1,31 @@
 /*
  * Pantry Barcode Scanner Bridge for ELEGOO ESP-WROOM-32 + Inateck BCST-72
- * With Phone Captive-Portal Pairing & NVS Persistent Storage
+ * With Phone Captive-Portal Pairing, Local Status Dashboard & NVS Storage
  *
  * Uses ONLY built-in ESP32 Arduino Core libraries (no extra installs!):
- *   - WiFi.h
- *   - HTTPClient.h
+ *   - WiFi.h, WiFiClientSecure.h, HTTPClient.h
  *   - BluetoothSerial.h
  *   - Preferences.h
- *   - WebServer.h
- *   - DNSServer.h
+ *   - WebServer.h, DNSServer.h, ESPmDNS.h
  *
- * Arduino IDE Settings:
+ * Arduino IDE Settings (use Arduino IDE 2.x!):
  *   - Board: "ESP32 Dev Module"
  *   - Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)"
  *     (Required when using Wi-Fi + Bluetooth Classic + WebServer together)
  *   - Serial Monitor Baud: 115200
  *
- * How Phone Pairing Works (works on iPhone Safari & Android Chrome):
- *   1. First boot (or hold BOOT button on GPIO 0 for 3 seconds to re-pair):
- *      ESP32 starts Wi-Fi hotspot "PantryScanner-XXXX" (open network).
- *   2. In the Pantry web app -> UPC Scanner -> ESP32 Hardware Scanners:
- *      Tap "Pair New ESP32 Scanner" -> "Phone Setup" -> "Copy Pairing Code".
- *   3. Connect your phone to "PantryScanner-XXXX".
- *      A setup page pops up (or open http://192.168.4.1).
- *   4. Paste the pairing code, enter your home 2.4 GHz Wi-Fi name/password,
- *      and tap "Save & Connect".
- *   5. The ESP32 saves everything to flash, connects to Wi-Fi, pings PocketBase
- *      so the app shows "Online", and connects to your Inateck BCST-72 via SPP.
- *
- * Optional hardware pins:
- *   - GPIO 0  : Built-in BOOT button (hold 3s to clear config & re-enter setup)
- *   - GPIO 2  : Built-in blue LED (status/feedback blinks)
- *   - GPIO 4  : Optional mode switch to GND (open = server default, grounded = "add")
- *   - GPIO 15 : Optional active buzzer (set BUZZER_PIN = 15 to enable)
+ * Two Web Interfaces:
+ *   1. Setup Mode (first boot or hold BOOT button on GPIO 0 for 3s):
+ *        Hotspot "PantryScanner-XXXX" -> http://192.168.4.1
+ *   2. Connected Mode (on your home Wi-Fi):
+ *        http://<esp32-ip>/  OR  http://pantryscanner.local/
+ *        - Live Wi-Fi, Bluetooth SPP & PocketBase connection status
+ *        - Test Scan tool (type or scan any UPC / QR code)
+ *        - Send Ping button to verify server communication
+ *        - Update settings / paste a new Pairing Code / Factory Reset
  */
 
+#include "sdkconfig.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -42,9 +33,10 @@
 #include <Preferences.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <ESPmDNS.h>
 
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
-#error Bluetooth Classic is not enabled! Make sure you selected an ESP-WROOM-32 board.
+#error Bluetooth Classic is not enabled! Use Arduino IDE 2.x and select "ESP32 Dev Module".
 #endif
 
 // ========================= HARDWARE PINS =========================
@@ -65,7 +57,7 @@ const unsigned long RESET_HOLD_MS         = 3000;
 Preferences prefs;
 String cfgWifiSsid = "";
 String cfgWifiPass = "";
-String cfgScanUrl  = "";  // e.g. http://192.168.1.42:8090/api/pantry/scan
+String cfgScanUrl  = "";  // e.g. https://pantry.a13.in/api/pantry/scan
 String cfgToken    = "";  // e.g. ps_...
 String cfgBtName   = "BCST-72";
 
@@ -89,6 +81,14 @@ unsigned long resetPressedAt = 0;
 unsigned long lastSetupBlink = 0;
 bool wasBtConnected = false;
 
+// Telemetry shown on the live status dashboard
+int    lastPingHttpCode = 0;
+String lastPingResult   = "Not pinged yet";
+String lastScanResult   = "No scans yet";
+int    lastScanHttpCode = 0;
+String lastScanUpc      = "";
+unsigned long totalScansSent = 0;
+
 // ======================= CAPTIVE PORTAL HTML =====================
 const char SETUP_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -108,7 +108,6 @@ const char SETUP_HTML[] PROGMEM = R"rawliteral(
   textarea{font-family:monospace;font-size:12px;min-height:68px;resize:vertical}
   .hint{font-size:11px;color:#64748b;margin-top:4px}
   button{width:100%;margin-top:18px;padding:13px;border:0;border-radius:12px;background:#059669;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
-  button:active{background:#047857}
   .ok{display:none;margin-top:10px;padding:8px 10px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12px}
   .divider{height:1px;background:#e2e8f0;margin:18px 0 8px}
 </style>
@@ -117,30 +116,22 @@ const char SETUP_HTML[] PROGMEM = R"rawliteral(
 <div class="card">
   <h1>Pantry ESP32 Setup</h1>
   <p class="sub">Paste your pairing code from the Pantry web app, then enter your home 2.4 GHz Wi-Fi details.</p>
-
   <label for="pairing">One-Tap Pairing Code (from Pantry app)</label>
-  <textarea id="pairing" placeholder='{"url":"http://192.168.1.42:8090/api/pantry/scan","token":"ps_...","bt":"BCST-72"}'></textarea>
+  <textarea id="pairing" placeholder='{"url":"https://pantry.a13.in/api/pantry/scan","token":"ps_...","bt":"BCST-72"}'></textarea>
   <div id="parsedMsg" class="ok">Pairing code loaded! Just enter your Wi-Fi below.</div>
-
   <div class="divider"></div>
-
   <form method="POST" action="/save">
     <label for="ssid">Home Wi-Fi Name (2.4 GHz)</label>
     <input id="ssid" name="ssid" required autocomplete="off" value="%SSID%">
-
     <label for="pass">Home Wi-Fi Password</label>
     <input id="pass" name="pass" type="password" autocomplete="off" placeholder="Leave blank if open">
-
     <label for="url">PocketBase Scan URL</label>
-    <input id="url" name="url" required placeholder="http://192.168.1.42:8090/api/pantry/scan" value="%URL%">
-
+    <input id="url" name="url" required placeholder="https://pantry.a13.in/api/pantry/scan" value="%URL%">
     <label for="token">Scanner Token</label>
     <input id="token" name="token" placeholder="ps_..." value="%TOKEN%">
-
     <label for="bt">Bluetooth Scanner Name</label>
     <input id="bt" name="bt" required placeholder="BCST-72" value="%BT%">
     <div class="hint">Make sure the Inateck BCST-72 is switched to Bluetooth SPP Mode.</div>
-
     <button type="submit">Save &amp; Connect</button>
   </form>
 </div>
@@ -179,8 +170,171 @@ const char SAVED_HTML[] PROGMEM = R"rawliteral(
 <div class="card">
   <h1>Saved &amp; Restarting!</h1>
   <p>Your ESP32 is rebooting and connecting to your Wi-Fi now.<br><br>
-  Switch your phone back to your home Wi-Fi and check the <strong>ESP32 Hardware Scanners</strong> panel in the Pantry app—it should flip to <strong>Online</strong> within a few seconds.</p>
+  Once connected, open <strong>http://pantryscanner.local</strong> (or the ESP32's IP address) for the live status &amp; test dashboard.</p>
 </div>
+</body>
+</html>
+)rawliteral";
+
+// =================== CONNECTED STATUS DASHBOARD ==================
+const char DASHBOARD_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PantryKeeper ESP32 Dashboard</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f1f5f9;color:#0f172a;margin:0;padding:16px}
+  .wrap{max-width:680px;margin:0 auto;display:grid;gap:14px}
+  .card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:16px;box-shadow:0 2px 8px rgba(15,23,42,.04)}
+  .top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  h1{font-size:19px;margin:0}
+  h2{font-size:14px;margin:0 0 10px;text-transform:uppercase;letter-spacing:.04em;color:#475569}
+  .sub{font-size:12px;color:#64748b;margin:2px 0 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
+  .stat{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px}
+  .stat .k{font-size:11px;color:#64748b;font-weight:700;text-transform:uppercase}
+  .stat .v{font-size:14px;font-weight:800;margin-top:3px;word-break:break-word}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
+  .green{background:#d1fae5;color:#065f46}
+  .amber{background:#fef3c7;color:#92400e}
+  .red{background:#fee2e2;color:#991b1b}
+  label{display:block;font-size:12px;font-weight:700;color:#334155;margin:10px 0 4px}
+  input,select,textarea{width:100%;padding:9px 11px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;background:#fff}
+  textarea{font-family:monospace;font-size:12px;min-height:60px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{padding:9px 14px;border:0;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;background:#059669;color:#fff}
+  button.dark{background:#0f172a}
+  button.gray{background:#e2e8f0;color:#0f172a}
+  button.danger{background:#dc2626}
+  pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:10px;font-size:11.5px;overflow-x:auto;margin:10px 0 0;white-space:pre-wrap;word-break:break-word}
+  details summary{cursor:pointer;font-size:13px;font-weight:700;color:#0f172a}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card top">
+    <div>
+      <h1>PantryKeeper ESP32 Bridge</h1>
+      <p class="sub" id="subtitle">Loading status...</p>
+    </div>
+    <div class="row" style="margin:0">
+      <button class="gray" onclick="refreshStatus()">Refresh</button>
+      <button class="dark" onclick="sendPing()">Send Ping</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Live Status</h2>
+    <div class="grid">
+      <div class="stat"><div class="k">Wi-Fi</div><div class="v" id="stWifi">—</div></div>
+      <div class="stat"><div class="k">Bluetooth Scanner</div><div class="v" id="stBt">—</div></div>
+      <div class="stat"><div class="k">Last Ping</div><div class="v" id="stPing">—</div></div>
+      <div class="stat"><div class="k">Scans Sent</div><div class="v" id="stCount">0</div></div>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:#475569">
+      <div><strong>Server:</strong> <code id="stUrl">—</code></div>
+      <div style="margin-top:4px"><strong>Last Scan:</strong> <span id="stLastScan">—</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Test Barcode / QR Scan</h2>
+    <div class="row" style="margin-top:0">
+      <input id="testUpc" style="flex:2;min-width:160px" placeholder="Enter or scan UPC / UNIT:XXXXXX" />
+      <select id="testAction" style="flex:1;min-width:120px">
+        <option value="">App Default</option>
+        <option value="remove">Remove (-1)</option>
+        <option value="add">Add (+1)</option>
+      </select>
+      <button onclick="sendTestScan()">Send Test Scan</button>
+    </div>
+    <pre id="testOut">Ready. Enter a UPC or QR code above and click "Send Test Scan".</pre>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>Settings &amp; Re-Pair Device</summary>
+      <label for="pairing">Paste One-Tap Pairing Code (optional)</label>
+      <textarea id="pairing" placeholder='{"url":"https://pantry.a13.in/api/pantry/scan","token":"ps_...","bt":"BCST-72"}'></textarea>
+      <form method="POST" action="/save">
+        <label>Wi-Fi Name (2.4 GHz)</label>
+        <input id="ssid" name="ssid" required value="%SSID%">
+        <label>Wi-Fi Password (leave blank to keep current password)</label>
+        <input id="pass" name="pass" type="password" placeholder="Keep existing password">
+        <label>PocketBase Scan URL</label>
+        <input id="url" name="url" required value="%URL%">
+        <label>Scanner Token</label>
+        <input id="token" name="token" value="%TOKEN%">
+        <label>Bluetooth Scanner Name</label>
+        <input id="bt" name="bt" required value="%BT%">
+        <div class="row">
+          <button type="submit">Save &amp; Restart</button>
+          <button type="button" class="danger" onclick="factoryReset()">Factory Reset</button>
+        </div>
+      </form>
+    </details>
+  </div>
+</div>
+
+<script>
+function pill(ok, t){return '<span class="pill '+(ok?'green':'red')+'">'+t+'</span>';}
+async function refreshStatus(){
+  try{
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    document.getElementById('subtitle').textContent = 'IP: ' + s.ip + ' · Uptime: ' + s.uptimeSec + 's · RSSI: ' + s.rssi + ' dBm';
+    document.getElementById('stWifi').innerHTML = pill(s.wifiConnected, s.wifiConnected ? s.ssid : 'Offline');
+    document.getElementById('stBt').innerHTML = pill(s.btConnected, s.btConnected ? s.btName + ' (OK)' : 'Waiting...');
+    document.getElementById('stPing').innerHTML = s.lastPingCode >= 200 && s.lastPingCode < 300
+      ? pill(true, 'HTTP ' + s.lastPingCode)
+      : (s.lastPingCode ? pill(false, 'HTTP ' + s.lastPingCode) : '<span class="pill amber">Pending</span>');
+    document.getElementById('stCount').textContent = s.totalScans;
+    document.getElementById('stUrl').textContent = s.scanUrl || '—';
+    document.getElementById('stLastScan').textContent = (s.lastScanUpc ? s.lastScanUpc + ' -> ' : '') + s.lastScanResult;
+  }catch(e){
+    document.getElementById('subtitle').textContent = 'Could not reach ESP32 status API';
+  }
+}
+async function sendPing(){
+  document.getElementById('testOut').textContent = 'Sending ping...';
+  const r = await fetch('/api/ping', {method:'POST'});
+  document.getElementById('testOut').textContent = await r.text();
+  refreshStatus();
+}
+async function sendTestScan(){
+  const upc = document.getElementById('testUpc').value.trim();
+  const action = document.getElementById('testAction').value;
+  if(!upc){document.getElementById('testOut').textContent='Please enter a UPC or QR code.';return;}
+  document.getElementById('testOut').textContent = 'Sending scan ' + upc + '...';
+  const r = await fetch('/api/test-scan', {
+    method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:'upc='+encodeURIComponent(upc)+'&action='+encodeURIComponent(action)
+  });
+  document.getElementById('testOut').textContent = await r.text();
+  refreshStatus();
+}
+async function factoryReset(){
+  if(!confirm('Clear saved Wi-Fi and token and reboot into Setup Hotspot mode?')) return;
+  await fetch('/api/reset', {method:'POST'});
+  alert('Resetting into PantryScanner-XXXX setup mode.');
+}
+document.getElementById('pairing').addEventListener('input', function(){
+  const raw = this.value.trim();
+  if(!raw || raw[0] !== '{') return;
+  try{
+    const d = JSON.parse(raw);
+    if(d.url) document.getElementById('url').value = d.url;
+    if(d.token) document.getElementById('token').value = d.token;
+    if(d.bt) document.getElementById('bt').value = d.bt;
+  }catch(e){}
+});
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
 </body>
 </html>
 )rawliteral";
@@ -220,6 +374,15 @@ String htmlEscape(const String& s) {
   return out;
 }
 
+String jsonEscape(const String& s) {
+  String out = s;
+  out.replace("\\", "\\\\");
+  out.replace("\"", "\\\"");
+  out.replace("\n", " ");
+  out.replace("\r", " ");
+  return out;
+}
+
 void loadConfig() {
   prefs.begin("pantry", true);
   cfgWifiSsid = prefs.getString("ssid", "");
@@ -234,7 +397,10 @@ void saveConfig(const String& ssid, const String& pass, const String& url,
                 const String& token, const String& btName) {
   prefs.begin("pantry", false);
   prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
+  // In dashboard mode, leaving password blank keeps the existing Wi-Fi password
+  if (pass.length() > 0 || setupMode) {
+    prefs.putString("pass", pass);
+  }
   prefs.putString("url", url);
   prefs.putString("token", token);
   prefs.putString("bt", btName.length() > 0 ? btName : "BCST-72");
@@ -266,7 +432,114 @@ String derivePingUrl(const String& scanUrl) {
   return out + "/api/pantry/scanner-ping";
 }
 
-// ======================= PHONE SETUP PORTAL ======================
+// ======================= POCKETBASE HTTP =========================
+String sendPing() {
+  if (WiFi.status() != WL_CONNECTED) {
+    lastPingHttpCode = -1;
+    lastPingResult = "Wi-Fi offline";
+    return lastPingResult;
+  }
+  if (cfgToken.length() == 0) {
+    lastPingHttpCode = 0;
+    lastPingResult = "No scanner token configured";
+    return lastPingResult;
+  }
+
+  String pingUrl = derivePingUrl(cfgScanUrl);
+  HTTPClient http;
+  WiFiClientSecure secureClient;
+  if (pingUrl.startsWith("https://")) {
+    secureClient.setInsecure();
+    http.begin(secureClient, pingUrl);
+  } else {
+    http.begin(pingUrl);
+  }
+  http.setTimeout(5000);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-Scanner-Token", cfgToken);
+
+  int statusCode = http.POST("{}");
+  String response = statusCode > 0 ? http.getString() : http.errorToString(statusCode);
+  http.end();
+
+  lastPingAt = millis();
+  lastPingHttpCode = statusCode;
+  lastPingResult = "HTTP " + String(statusCode) + ": " + response;
+  Serial.printf("[PING] %s -> %s\n", pingUrl.c_str(), lastPingResult.c_str());
+  return lastPingResult;
+}
+
+String sendScanToPocketBase(const String& rawCode, const String& explicitAction = "") {
+  String code = rawCode;
+  code.trim();
+  code.replace(" ", "");
+  if (code.length() == 0) return "Empty barcode";
+
+  // Debounce only automatic BT scans (explicit web test scans run immediately)
+  unsigned long now = millis();
+  if (explicitAction.length() == 0 && code == lastScannedCode && (now - lastScannedAt) < DUPLICATE_DEBOUNCE_MS) {
+    Serial.println("[SCAN] Ignored duplicate: " + code);
+    return "Ignored duplicate";
+  }
+  lastScannedCode = code;
+  lastScannedAt = now;
+  lastScanUpc = code;
+
+  String actionToSend = explicitAction;
+  if (actionToSend.length() == 0 && digitalRead(MODE_SWITCH_PIN) == LOW) {
+    actionToSend = "add";
+  }
+
+  Serial.printf("[SCAN] Barcode: %s | Action: %s\n", code.c_str(),
+    actionToSend.length() > 0 ? actionToSend.c_str() : "app default");
+
+  if (WiFi.status() != WL_CONNECTED) {
+    lastScanHttpCode = -1;
+    lastScanResult = "Wi-Fi offline";
+    blinkLed(4, 50, 50);
+    beepFeedback(false);
+    return lastScanResult;
+  }
+
+  HTTPClient http;
+  WiFiClientSecure secureClient;
+  if (cfgScanUrl.startsWith("https://")) {
+    secureClient.setInsecure();
+    http.begin(secureClient, cfgScanUrl);
+  } else {
+    http.begin(cfgScanUrl);
+  }
+  http.setTimeout(6000);
+  http.addHeader("Content-Type", "application/json");
+  if (cfgToken.length() > 0) {
+    http.addHeader("X-Scanner-Token", cfgToken);
+  }
+
+  String payload = actionToSend.length() > 0
+    ? ("{\"upc\":\"" + code + "\",\"action\":\"" + actionToSend + "\"}")
+    : ("{\"upc\":\"" + code + "\"}");
+
+  int statusCode = http.POST(payload);
+  String response = statusCode > 0 ? http.getString() : http.errorToString(statusCode);
+  http.end();
+
+  lastPingAt = millis();
+  lastScanHttpCode = statusCode;
+  lastScanResult = "HTTP " + String(statusCode) + ": " + response;
+  totalScansSent++;
+  Serial.printf("[HTTP] %s\n", lastScanResult.c_str());
+
+  if (statusCode >= 200 && statusCode < 300) {
+    blinkLed(1, 200, 0);
+    beepFeedback(true);
+  } else {
+    blinkLed(3, 120, 80);
+    beepFeedback(false);
+  }
+  return lastScanResult;
+}
+
+// ======================= WEB HANDLERS ============================
 void handleSetupRoot() {
   String page = FPSTR(SETUP_HTML);
   page.replace("%SSID%", htmlEscape(cfgWifiSsid));
@@ -276,18 +549,23 @@ void handleSetupRoot() {
   server.send(200, "text/html", page);
 }
 
-void handleSetupSave() {
+void handleDashboardRoot() {
+  String page = FPSTR(DASHBOARD_HTML);
+  page.replace("%SSID%", htmlEscape(cfgWifiSsid));
+  page.replace("%URL%", htmlEscape(cfgScanUrl));
+  page.replace("%TOKEN%", htmlEscape(cfgToken));
+  page.replace("%BT%", htmlEscape(cfgBtName));
+  server.send(200, "text/html", page);
+}
+
+void handleSaveConfig() {
   String ssid  = server.arg("ssid");
   String pass  = server.arg("pass");
   String url   = server.arg("url");
   String token = server.arg("token");
   String bt    = server.arg("bt");
 
-  ssid.trim();
-  url.trim();
-  token.trim();
-  bt.trim();
-
+  ssid.trim(); url.trim(); token.trim(); bt.trim();
   if (ssid.length() == 0 || url.length() == 0) {
     server.send(400, "text/plain", "Wi-Fi name and PocketBase URL are required.");
     return;
@@ -302,10 +580,50 @@ void handleSetupSave() {
   ESP.restart();
 }
 
-void handleSetupStatus() {
-  String json = "{\"mode\":\"setup\",\"bt\":\"" + cfgBtName + "\",\"configured\":" +
-                String(hasValidConfig() ? "true" : "false") + "}";
+void handleApiStatus() {
+  String json = "{";
+  json += "\"mode\":\"" + String(setupMode ? "setup" : "scanner") + "\",";
+  json += "\"wifiConnected\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") + ",";
+  json += "\"ssid\":\"" + jsonEscape(cfgWifiSsid) + "\",";
+  json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
+  json += "\"rssi\":" + String(WiFi.RSSI()) + ",";
+  json += "\"btConnected\":" + String(SerialBT.connected() ? "true" : "false") + ",";
+  json += "\"btName\":\"" + jsonEscape(cfgBtName) + "\",";
+  json += "\"scanUrl\":\"" + jsonEscape(cfgScanUrl) + "\",";
+  json += "\"hasToken\":" + String(cfgToken.length() > 0 ? "true" : "false") + ",";
+  json += "\"lastPingCode\":" + String(lastPingHttpCode) + ",";
+  json += "\"lastPingResult\":\"" + jsonEscape(lastPingResult) + "\",";
+  json += "\"lastScanCode\":" + String(lastScanHttpCode) + ",";
+  json += "\"lastScanUpc\":\"" + jsonEscape(lastScanUpc) + "\",";
+  json += "\"lastScanResult\":\"" + jsonEscape(lastScanResult) + "\",";
+  json += "\"totalScans\":" + String(totalScansSent) + ",";
+  json += "\"uptimeSec\":" + String(millis() / 1000UL);
+  json += "}";
   server.send(200, "application/json", json);
+}
+
+void handleApiPing() {
+  String result = sendPing();
+  server.send(200, "text/plain", result);
+}
+
+void handleApiTestScan() {
+  String upc = server.arg("upc");
+  String action = server.arg("action");
+  upc.trim();
+  action.trim();
+  if (upc.length() == 0) {
+    server.send(400, "text/plain", "Missing 'upc' parameter.");
+    return;
+  }
+  String result = sendScanToPocketBase(upc, action);
+  server.send(200, "text/plain", result);
+}
+
+void handleApiReset() {
+  server.send(200, "text/plain", "Resetting...");
+  delay(500);
+  clearConfigAndRestart();
 }
 
 void startSetupPortal() {
@@ -318,12 +636,11 @@ void startSetupPortal() {
   WiFi.softAP(apName);
   IPAddress apIP = WiFi.softAPIP();
 
-  // Redirect all DNS queries to the ESP32 so phones automatically pop up the setup page
   dnsServer.start(DNS_PORT, "*", apIP);
 
   server.on("/", HTTP_GET, handleSetupRoot);
-  server.on("/save", HTTP_POST, handleSetupSave);
-  server.on("/status", HTTP_GET, handleSetupStatus);
+  server.on("/save", HTTP_POST, handleSaveConfig);
+  server.on("/api/status", HTTP_GET, handleApiStatus);
   server.onNotFound(handleSetupRoot);
   server.begin();
 
@@ -334,30 +651,23 @@ void startSetupPortal() {
   Serial.println("===============================");
 }
 
-// ======================= NORMAL SCANNER MODE =====================
-void sendPing() {
-  if (WiFi.status() != WL_CONNECTED || cfgToken.length() == 0) return;
+void startDashboardServer() {
+  server.on("/", HTTP_GET, handleDashboardRoot);
+  server.on("/save", HTTP_POST, handleSaveConfig);
+  server.on("/api/status", HTTP_GET, handleApiStatus);
+  server.on("/api/ping", HTTP_POST, handleApiPing);
+  server.on("/api/test-scan", HTTP_POST, handleApiTestScan);
+  server.on("/api/reset", HTTP_POST, handleApiReset);
+  server.begin();
 
-  String pingUrl = derivePingUrl(cfgScanUrl);
-  HTTPClient http;
-  WiFiClientSecure secureClient;
-  bool isHttps = pingUrl.startsWith("https://");
-  if (isHttps) {
-    secureClient.setInsecure();
-    http.begin(secureClient, pingUrl);
-  } else {
-    http.begin(pingUrl);
+  if (MDNS.begin("pantryscanner")) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("[WEB] Status dashboard ready at http://pantryscanner.local/");
   }
-  http.setTimeout(5000);
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Scanner-Token", cfgToken);
-
-  int statusCode = http.POST("{}");
-  Serial.printf("[PING] %s -> HTTP %d\n", pingUrl.c_str(), statusCode);
-  http.end();
-  lastPingAt = millis();
+  Serial.printf("[WEB] Status dashboard ready at http://%s/\n", WiFi.localIP().toString().c_str());
 }
 
+// ======================= WIFI & BLUETOOTH ========================
 void ensureWifiConnected() {
   if (WiFi.status() == WL_CONNECTED) return;
 
@@ -390,7 +700,6 @@ void ensureWifiConnected() {
 
 void ensureBtConnected() {
   bool isConnected = SerialBT.connected();
-
   if (isConnected) {
     if (!wasBtConnected) {
       Serial.println("[BT] Scanner connected via SPP!");
@@ -417,74 +726,6 @@ void ensureBtConnected() {
   } else {
     Serial.println("[BT] Scanner not reachable yet; retrying...");
   }
-}
-
-void sendScanToPocketBase(const String& rawCode) {
-  String code = rawCode;
-  code.trim();
-  code.replace(" ", "");
-  if (code.length() == 0) return;
-
-  unsigned long now = millis();
-  if (code == lastScannedCode && (now - lastScannedAt) < DUPLICATE_DEBOUNCE_MS) {
-    Serial.println("[SCAN] Ignored duplicate: " + code);
-    return;
-  }
-  lastScannedCode = code;
-  lastScannedAt = now;
-
-  // If GPIO 4 is tied to GND, force "add". Otherwise omit "action" so the server
-  // uses the default_action configured in the Pantry web app!
-  bool forceAdd = (digitalRead(MODE_SWITCH_PIN) == LOW);
-  Serial.printf("[SCAN] Barcode: %s | Mode: %s\n", code.c_str(), forceAdd ? "add (switch)" : "app default");
-
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[HTTP] Wi-Fi offline; cannot send scan.");
-    blinkLed(4, 50, 50);
-    beepFeedback(false);
-    return;
-  }
-
-  HTTPClient http;
-  WiFiClientSecure secureClient;
-  bool isHttps = cfgScanUrl.startsWith("https://");
-  if (isHttps) {
-    secureClient.setInsecure();
-    http.begin(secureClient, cfgScanUrl);
-  } else {
-    http.begin(cfgScanUrl);
-  }
-  http.setTimeout(6000);
-  http.addHeader("Content-Type", "application/json");
-  if (cfgToken.length() > 0) {
-    http.addHeader("X-Scanner-Token", cfgToken);
-  }
-
-  String payload = forceAdd
-    ? ("{\"upc\":\"" + code + "\",\"action\":\"add\"}")
-    : ("{\"upc\":\"" + code + "\"}");
-
-  int statusCode = http.POST(payload);
-  lastPingAt = millis();
-
-  if (statusCode > 0) {
-    String response = http.getString();
-    Serial.printf("[HTTP] %d -> %s\n", statusCode, response.c_str());
-
-    if (statusCode >= 200 && statusCode < 300) {
-      blinkLed(1, 200, 0);
-      beepFeedback(true);
-    } else {
-      blinkLed(3, 120, 80);
-      beepFeedback(false);
-    }
-  } else {
-    Serial.printf("[HTTP] Error: %s\n", http.errorToString(statusCode).c_str());
-    blinkLed(4, 50, 50);
-    beepFeedback(false);
-  }
-
-  http.end();
 }
 
 void checkResetButton() {
@@ -540,7 +781,6 @@ void setup() {
 
   loadConfig();
 
-  // Hold BOOT button during power-up OR boot with empty config -> Phone Setup Mode
   if (digitalRead(RESET_BUTTON_PIN) == LOW || !hasValidConfig()) {
     startSetupPortal();
     return;
@@ -550,6 +790,7 @@ void setup() {
     cfgWifiSsid.c_str(), cfgScanUrl.c_str(), cfgBtName.c_str());
 
   ensureWifiConnected();
+  startDashboardServer();
 
   if (!SerialBT.begin("PantryESP32", true)) {
     Serial.println("[BT] ERROR: Failed to initialize BluetoothSerial!");
@@ -566,8 +807,6 @@ void loop() {
   if (setupMode) {
     dnsServer.processNextRequest();
     server.handleClient();
-
-    // Slow pulse on built-in LED while waiting for phone pairing
     if (millis() - lastSetupBlink > 500) {
       lastSetupBlink = millis();
       digitalWrite(STATUS_LED_PIN, !digitalRead(STATUS_LED_PIN));
@@ -575,15 +814,14 @@ void loop() {
     return;
   }
 
+  server.handleClient();
   ensureWifiConnected();
   ensureBtConnected();
 
-  // Periodic heartbeat so the web app keeps showing "Online"
   if (WiFi.status() == WL_CONNECTED && millis() - lastPingAt >= PING_INTERVAL_MS) {
     sendPing();
   }
 
-  // Read incoming characters from the Inateck BCST-72 over Bluetooth SPP
   while (SerialBT.available()) {
     char c = (char)SerialBT.read();
     lastCharAt = millis();
@@ -598,7 +836,6 @@ void loop() {
     }
   }
 
-  // Fallback flush if the scanner doesn't send a trailing CR/LF suffix
   if (scanBuffer.length() > 0 && (millis() - lastCharAt) > SCAN_LINE_TIMEOUT_MS) {
     sendScanToPocketBase(scanBuffer);
     scanBuffer = "";
