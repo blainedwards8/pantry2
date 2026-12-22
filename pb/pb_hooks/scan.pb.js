@@ -31,6 +31,28 @@ function _findScannerByToken(app, token) {
   }
 }
 
+function _logStockEvent(app, itemRecord, previousStock, newStock, source, unitCode) {
+  const delta = newStock - previousStock;
+  if (delta === 0) return;
+  try {
+    const col = app.findCollectionByNameOrId("stock_events");
+    const evt = new Record(col);
+    evt.set("item", itemRecord.id);
+    evt.set("item_name", itemRecord.getString("name"));
+    evt.set("action", delta > 0 ? "add" : "remove");
+    evt.set("amount", Math.abs(delta));
+    evt.set("delta", delta);
+    evt.set("previous_stock", previousStock);
+    evt.set("new_stock", newStock);
+    evt.set("source", source || "esp32");
+    if (unitCode) evt.set("unit_code", unitCode);
+    evt.set("user", itemRecord.getString("user"));
+    app.save(evt);
+  } catch (_) {
+    // Non-fatal if stock_events migration hasn't been applied yet
+  }
+}
+
 routerAdd("POST", "/api/pantry/scanner-ping", (e) => {
   const info = e.requestInfo();
   const body = info.body || {};
@@ -197,6 +219,7 @@ routerAdd("POST", "/api/pantry/scan", (e) => {
 
     parentItem.set("in_stock", newStock);
     e.app.save(parentItem);
+    _logStockEvent(e.app, parentItem, previousStock, newStock, "esp32_unit", upc);
 
     if (scannerRecord) {
       scannerRecord.set("last_seen", new Date().toISOString());
@@ -271,6 +294,7 @@ routerAdd("POST", "/api/pantry/scan", (e) => {
 
   matched.set("in_stock", newStock);
   e.app.save(matched);
+  _logStockEvent(e.app, matched, previousStock, newStock, "esp32", upc);
 
   return e.json(200, {
     ok: true,

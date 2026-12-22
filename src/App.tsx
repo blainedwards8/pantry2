@@ -7,12 +7,14 @@ import {
   DEFAULT_STARTER_LOCATIONS,
   getItemUpcs,
   normalizeUpc,
+  recordStockEvent,
 } from './lib/pb';
 import { AuthView } from './components/AuthView';
 import { ItemModal } from './components/ItemModal';
 import { LabelPrinterModal } from './components/LabelPrinterModal';
 import { LocationsManager } from './components/LocationsManager';
 import { UpcScannerView } from './components/UpcScannerView';
+import { ReportsView } from './components/ReportsView';
 import {
   Package,
   MapPin,
@@ -24,6 +26,7 @@ import {
   Pencil,
   Trash2,
   Printer,
+  FileText,
   AlertTriangle,
   CheckCircle2,
   XCircle,
@@ -35,7 +38,7 @@ import {
   ScanBarcode,
 } from 'lucide-react';
 
-type ActiveTab = 'inventory' | 'scanner' | 'restock' | 'locations';
+type ActiveTab = 'inventory' | 'scanner' | 'restock' | 'locations' | 'reports';
 type StockFilter = 'all' | 'low' | 'out' | 'stocked';
 
 export default function App() {
@@ -190,7 +193,13 @@ export default function App() {
     await fetchPantryData();
   };
 
-  const handleUpdateItemStock = async (item: PantryItemRecord, nextStock: number) => {
+  const handleUpdateItemStock = async (
+    item: PantryItemRecord,
+    nextStock: number,
+    source: string = 'manual',
+    unitCode?: string
+  ) => {
+    const previousStock = Number(item.in_stock ?? 0);
     const clamped = Math.max(0, Number(nextStock) || 0);
     setItems((prev) =>
       prev.map((i) => (i.id === item.id ? { ...i, in_stock: clamped } : i))
@@ -198,6 +207,13 @@ export default function App() {
     try {
       await pb.collection('items').update(item.id, {
         in_stock: clamped,
+      });
+      await recordStockEvent({
+        item,
+        previousStock,
+        newStock: clamped,
+        source,
+        unitCode,
       });
     } catch {
       fetchPantryData();
@@ -218,12 +234,22 @@ export default function App() {
       upcs: string[];
     }
   ) => {
+    const existing = items.find((i) => i.id === itemId);
+    const previousStock = existing ? Number(existing.in_stock ?? 0) : data.in_stock;
     await pb.collection('items').update(itemId, {
       in_stock: data.in_stock,
       target_amount: data.target_amount,
       location: data.location || null,
       upcs: data.upcs,
     });
+    if (existing && data.in_stock !== previousStock) {
+      await recordStockEvent({
+        item: existing,
+        previousStock,
+        newStock: data.in_stock,
+        source: 'scanner_manual',
+      });
+    }
     await fetchPantryData();
   };
 
@@ -244,7 +270,7 @@ export default function App() {
 
   const handleRestockToTarget = async (item: PantryItemRecord) => {
     const target = Math.max(1, Number(item.target_amount || 1));
-    await handleUpdateItemStock(item, target);
+    await handleUpdateItemStock(item, target, 'restock');
   };
 
   const handleDeleteItem = async (id: string) => {
@@ -490,6 +516,19 @@ export default function App() {
               <span className="px-2 py-0.5 text-xs rounded-full bg-slate-100 text-slate-700">
                 {locations.length}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+                activeTab === 'reports'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="h-4 w-4 text-slate-600" />
+              Reports
             </button>
           </nav>
 
@@ -982,7 +1021,9 @@ export default function App() {
           <UpcScannerView
             items={items}
             locations={locations}
-            onUpdateItemStock={handleUpdateItemStock}
+            onUpdateItemStock={(item, nextStock) =>
+              handleUpdateItemStock(item, nextStock, 'camera')
+            }
             onUpdateItemManual={handleUpdateItemManualFromScanner}
             onAttachUpcToItem={handleAttachUpcToItem}
             onOpenFullEditModal={(item) => {
@@ -1086,6 +1127,9 @@ export default function App() {
             }}
           />
         )}
+
+        {/* TAB 5: REPORTS & EXPORTS (PDF / CSV) */}
+        {activeTab === 'reports' && <ReportsView items={items} locations={locations} />}
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
@@ -1132,6 +1176,17 @@ export default function App() {
         >
           <MapPin className="h-5 w-5" />
           <span>Locations ({locations.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('reports')}
+          className={`flex flex-col items-center gap-1 py-1 px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+            activeTab === 'reports' ? 'text-slate-900' : 'text-slate-500'
+          }`}
+        >
+          <FileText className="h-5 w-5" />
+          <span>Reports</span>
         </button>
       </nav>
 

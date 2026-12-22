@@ -72,6 +72,51 @@ export interface ItemUnitRecord {
   };
 }
 
+export interface StockEventRecord {
+  id: string;
+  item: string;
+  item_name?: string;
+  action: 'add' | 'remove';
+  amount: number;
+  delta: number;
+  previous_stock?: number;
+  new_stock?: number;
+  source?: string;
+  unit_code?: string;
+  user: string;
+  created: string;
+  updated: string;
+}
+
+export async function recordStockEvent(params: {
+  item: PantryItemRecord;
+  previousStock: number;
+  newStock: number;
+  source?: string;
+  unitCode?: string;
+}): Promise<void> {
+  const userId = pb.authStore.record?.id;
+  const delta = params.newStock - params.previousStock;
+  if (!userId || delta === 0) return;
+
+  try {
+    await pb.collection('stock_events').create({
+      item: params.item.id,
+      item_name: params.item.name,
+      action: delta > 0 ? 'add' : 'remove',
+      amount: Math.abs(delta),
+      delta,
+      previous_stock: params.previousStock,
+      new_stock: params.newStock,
+      source: params.source || 'manual',
+      unit_code: params.unitCode || '',
+      user: userId,
+    });
+  } catch {
+    // Non-fatal if stock_events migration hasn't been applied yet
+  }
+}
+
 export interface StoragePreset {
   id: string;
   label: string;
