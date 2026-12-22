@@ -105,6 +105,72 @@ export default function App() {
     }
   }, [user, fetchPantryData]);
 
+  // Real-time PocketBase subscriptions so ESP32 / other-device scans update the UI live
+  useEffect(() => {
+    if (!user) return;
+    let isCancelled = false;
+
+    const subscribe = async () => {
+      try {
+        await pb.collection('items').subscribe<PantryItemRecord>(
+          '*',
+          (evt) => {
+            if (isCancelled) return;
+            const rec = evt.record;
+            if (evt.action === 'create') {
+              setItems((prev) =>
+                prev.some((i) => i.id === rec.id)
+                  ? prev.map((i) => (i.id === rec.id ? { ...i, ...rec } : i))
+                  : [rec, ...prev]
+              );
+            } else if (evt.action === 'update') {
+              setItems((prev) =>
+                prev.map((i) =>
+                  i.id === rec.id
+                    ? { ...rec, expand: rec.expand || i.expand }
+                    : i
+                )
+              );
+            } else if (evt.action === 'delete') {
+              setItems((prev) => prev.filter((i) => i.id !== rec.id));
+            }
+          },
+          { expand: 'location' }
+        );
+
+        await pb.collection('locations').subscribe<LocationRecord>('*', (evt) => {
+          if (isCancelled) return;
+          const rec = evt.record;
+          if (evt.action === 'create') {
+            setLocations((prev) =>
+              prev.some((l) => l.id === rec.id)
+                ? prev
+                : [...prev, rec].sort((a, b) => a.name.localeCompare(b.name))
+            );
+          } else if (evt.action === 'update') {
+            setLocations((prev) =>
+              prev
+                .map((l) => (l.id === rec.id ? rec : l))
+                .sort((a, b) => a.name.localeCompare(b.name))
+            );
+          } else if (evt.action === 'delete') {
+            setLocations((prev) => prev.filter((l) => l.id !== rec.id));
+          }
+        });
+      } catch {
+        // Non-fatal: manual refresh / CRUD still works if realtime SSE is unavailable
+      }
+    };
+
+    subscribe();
+
+    return () => {
+      isCancelled = true;
+      pb.collection('items').unsubscribe('*').catch(() => {});
+      pb.collection('locations').unsubscribe('*').catch(() => {});
+    };
+  }, [user]);
+
   const handleLogout = () => {
     pb.authStore.clear();
     setUser(null);
