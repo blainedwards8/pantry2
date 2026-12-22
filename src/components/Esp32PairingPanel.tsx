@@ -89,9 +89,30 @@ export const Esp32PairingPanel: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (expanded) {
-      loadScanners();
-    }
+    if (!expanded) return;
+    loadScanners();
+
+    let isCancelled = false;
+    pb.collection('scanners')
+      .subscribe<ScannerRecord>('*', (evt) => {
+        if (isCancelled) return;
+        const rec = evt.record;
+        if (evt.action === 'create') {
+          setScanners((prev) =>
+            prev.some((s) => s.id === rec.id) ? prev : [rec, ...prev]
+          );
+        } else if (evt.action === 'update') {
+          setScanners((prev) => prev.map((s) => (s.id === rec.id ? rec : s)));
+        } else if (evt.action === 'delete') {
+          setScanners((prev) => prev.filter((s) => s.id !== rec.id));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isCancelled = true;
+      pb.collection('scanners').unsubscribe('*').catch(() => {});
+    };
   }, [expanded, loadScanners]);
 
   const copyText = async (key: string, value: string) => {
