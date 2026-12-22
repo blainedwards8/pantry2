@@ -312,7 +312,9 @@ export const ItemModal: React.FC<ItemModalProps> = ({
                 </button>
               </div>
               <p className="text-[11px] text-emerald-800/80 mt-2">
-                Number of items currently on hand
+                {initialItem
+                  ? 'Count correction — excluded from Usage Analysis'
+                  : 'Number of items currently on hand'}
               </p>
             </div>
 

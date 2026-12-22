@@ -245,10 +245,19 @@ export default function App() {
   }) => {
     if (!user) return;
     if (editingItem) {
+      const previousStock = Number(editingItem.in_stock ?? 0);
       await pb.collection('items').update(editingItem.id, {
         ...data,
         location: data.location || null,
       });
+      if (Number(data.in_stock) !== previousStock) {
+        await recordStockEvent({
+          item: editingItem,
+          previousStock,
+          newStock: Number(data.in_stock),
+          source: 'adjustment',
+        });
+      }
     } else {
       await pb.collection('items').create({
         ...data,

@@ -390,6 +390,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ items, locations }) =>
     let totalAdded = 0;
 
     filtered.forEach((evt) => {
+      // Inventory corrections (physical recounts) are excluded from usage analysis
+      if (evt.source === 'adjustment') return;
+
       const current = itemMap.get(evt.item);
       const entry = byItem.get(evt.item) || {
         itemId: evt.item,
@@ -941,7 +944,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ items, locations }) =>
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className={`px-1.5 py-0.5 rounded font-bold shrink-0 ${
-                          evt.delta > 0
+                          evt.source === 'adjustment'
+                            ? 'bg-sky-50 text-sky-700'
+                            : evt.delta > 0
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-rose-50 text-rose-700'
                         }`}
@@ -951,8 +956,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ items, locations }) =>
                       <span className="font-semibold text-slate-900 truncate">
                         {itemMap.get(evt.item)?.name || evt.item_name || 'Item'}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-semibold uppercase">
-                        {evt.source || 'manual'}
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          evt.source === 'adjustment'
+                            ? 'bg-sky-100 text-sky-700'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {evt.source === 'adjustment' ? 'count fix' : evt.source || 'manual'}
                       </span>
                     </div>
                     <span className="text-slate-400 shrink-0">
