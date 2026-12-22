@@ -1,6 +1,8 @@
 /// <reference path="../pb_data/types.d.ts" />
 
 // Custom endpoints for paired hardware barcode scanners (e.g. ESP32 + Inateck BCST-72).
+// NOTE: In PocketBase v0.25 (Goja), each routerAdd handler runs in its own isolated
+// scope, so helper functions MUST be defined inside each handler.
 //
 // 1. POST /api/pantry/scanner-ping
 //    Updates last_seen on the paired scanner record so the web app shows "Online".
@@ -14,56 +16,34 @@
 //    Body:
 //      { "upc": "012345678905", "action": "remove" | "add", "amount": 1 }
 
-function _extractScannerToken(headers, body) {
-  return String(
-    (headers && (headers["x_scanner_token"] || headers["x-scanner-token"])) ||
-      (body && body.token) ||
-      ""
-  ).trim();
-}
-
-function _findScannerByToken(app, token) {
-  if (!token) return null;
-  try {
-    return app.findFirstRecordByData("scanners", "token", token);
-  } catch (_) {
-    return null;
-  }
-}
-
-function _logStockEvent(app, itemRecord, previousStock, newStock, source, unitCode) {
-  const delta = newStock - previousStock;
-  if (delta === 0) return;
-  try {
-    const col = app.findCollectionByNameOrId("stock_events");
-    const evt = new Record(col);
-    evt.set("item", itemRecord.id);
-    evt.set("item_name", itemRecord.getString("name"));
-    evt.set("action", delta > 0 ? "add" : "remove");
-    evt.set("amount", Math.abs(delta));
-    evt.set("delta", delta);
-    evt.set("previous_stock", previousStock);
-    evt.set("new_stock", newStock);
-    evt.set("source", source || "esp32");
-    if (unitCode) evt.set("unit_code", unitCode);
-    evt.set("user", itemRecord.getString("user"));
-    app.save(evt);
-  } catch (_) {
-    // Non-fatal if stock_events migration hasn't been applied yet
-  }
-}
-
 routerAdd("POST", "/api/pantry/scanner-ping", (e) => {
+  function extractScannerToken(headers, body) {
+    return String(
+      (headers && (headers["x_scanner_token"] || headers["x-scanner-token"])) ||
+        (body && body.token) ||
+        ""
+    ).trim();
+  }
+
+  function findScannerByToken(app, token) {
+    if (!token) return null;
+    try {
+      return app.findFirstRecordByData("scanners", "token", token);
+    } catch (_) {
+      return null;
+    }
+  }
+
   const info = e.requestInfo();
   const body = info.body || {};
   const headers = info.headers || {};
-  const token = _extractScannerToken(headers, body);
+  const token = extractScannerToken(headers, body);
 
   if (!token) {
     return e.json(401, { ok: false, error: "Missing X-Scanner-Token." });
   }
 
-  const scanner = _findScannerByToken(e.app, token);
+  const scanner = findScannerByToken(e.app, token);
   if (!scanner) {
     return e.json(401, { ok: false, error: "Unknown scanner token." });
   }
@@ -82,6 +62,45 @@ routerAdd("POST", "/api/pantry/scanner-ping", (e) => {
 });
 
 routerAdd("POST", "/api/pantry/scan", (e) => {
+  function extractScannerToken(headers, body) {
+    return String(
+      (headers && (headers["x_scanner_token"] || headers["x-scanner-token"])) ||
+        (body && body.token) ||
+        ""
+    ).trim();
+  }
+
+  function findScannerByToken(app, token) {
+    if (!token) return null;
+    try {
+      return app.findFirstRecordByData("scanners", "token", token);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function logStockEvent(app, itemRecord, previousStock, newStock, source, unitCode) {
+    const delta = newStock - previousStock;
+    if (delta === 0) return;
+    try {
+      const col = app.findCollectionByNameOrId("stock_events");
+      const evt = new Record(col);
+      evt.set("item", itemRecord.id);
+      evt.set("item_name", itemRecord.getString("name"));
+      evt.set("action", delta > 0 ? "add" : "remove");
+      evt.set("amount", Math.abs(delta));
+      evt.set("delta", delta);
+      evt.set("previous_stock", previousStock);
+      evt.set("new_stock", newStock);
+      evt.set("source", source || "esp32");
+      if (unitCode) evt.set("unit_code", unitCode);
+      evt.set("user", itemRecord.getString("user"));
+      app.save(evt);
+    } catch (_) {
+      // Non-fatal if stock_events migration hasn't been applied yet
+    }
+  }
+
   function normalizeUpc(raw) {
     return String(raw || "").trim().replace(/\s+/g, "");
   }
@@ -111,8 +130,8 @@ routerAdd("POST", "/api/pantry/scan", (e) => {
   //    a) Logged-in PocketBase user JWT,
   //    b) Paired scanner token from the `scanners` collection (recommended), or
   //    c) Static SCANNER_API_TOKEN environment variable (legacy fallback).
-  const providedToken = _extractScannerToken(headers, body);
-  const scannerRecord = _findScannerByToken(e.app, providedToken);
+  const providedToken = extractScannerToken(headers, body);
+  const scannerRecord = findScannerByToken(e.app, providedToken);
   const envToken = ($os.getenv("SCANNER_API_TOKEN") || "").trim();
   const hasEnvToken = envToken.length > 0 && providedToken === envToken;
   const hasUserAuth = !!e.auth;
@@ -219,7 +238,7 @@ routerAdd("POST", "/api/pantry/scan", (e) => {
 
     parentItem.set("in_stock", newStock);
     e.app.save(parentItem);
-    _logStockEvent(e.app, parentItem, previousStock, newStock, "esp32_unit", upc);
+    logStockEvent(e.app, parentItem, previousStock, newStock, "esp32_unit", upc);
 
     if (scannerRecord) {
       scannerRecord.set("last_seen", new Date().toISOString());
@@ -294,7 +313,7 @@ routerAdd("POST", "/api/pantry/scan", (e) => {
 
   matched.set("in_stock", newStock);
   e.app.save(matched);
-  _logStockEvent(e.app, matched, previousStock, newStock, "esp32", upc);
+  logStockEvent(e.app, matched, previousStock, newStock, "esp32", upc);
 
   return e.json(200, {
     ok: true,
