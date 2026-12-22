@@ -7,8 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "pb": "./pb/pocketbase.exe serve --http=127.0.0.1:8090",
-    "pb:lan": "./pb/pocketbase.exe serve --http=0.0.0.0:8090"
+    "pb": "node pb/run.mjs serve --http=127.0.0.1:8090",
+    "pb:lan": "node pb/run.mjs serve --http=0.0.0.0:8090"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
