@@ -15,6 +15,7 @@ import { LabelPrinterModal } from './components/LabelPrinterModal';
 import { LocationsManager } from './components/LocationsManager';
 import { UpcScannerView } from './components/UpcScannerView';
 import { ReportsView } from './components/ReportsView';
+import { AiChatDrawer } from './components/AiChatDrawer';
 import {
   Package,
   MapPin,
@@ -1293,6 +1294,9 @@ export default function App() {
         onAttachCodeToItem={handleAttachUpcToItem}
         onStockChanged={handleUpdateItemStock}
       />
+
+      {/* Floating AI Chat Assistant (connects to llama.cpp / Open WebUI at chat.a13.in) */}
+      <AiChatDrawer items={items} locations={locations} />
     </div>
   );
 }
