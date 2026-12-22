@@ -1,9 +1,10 @@
 import PocketBase from 'pocketbase';
 
-// When running in Vite dev server (port 5173), connect to PocketBase on 127.0.0.1:8090.
-// When served directly from PocketBase pb_public (port 8090), use window.location.origin.
+// When running in Vite dev server (port 5173), connect to PocketBase on port 8090.
+// When served directly from PocketBase pb_public (any port: 8090, 8095, 443, etc.),
+// always use window.location.origin.
 const defaultPbUrl =
-  typeof window !== 'undefined' && window.location.port === '8090'
+  typeof window !== 'undefined' && window.location.port !== '5173'
     ? window.location.origin
     : `http://${typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1'}:8090`;
 
