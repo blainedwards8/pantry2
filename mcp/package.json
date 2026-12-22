@@ -1,0 +1,15 @@
+{
+  "name": "pantrykeeper-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server for PantryKeeper (PocketBase) so AI agents can inspect and manage pantry inventory.",
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "pocketbase": "^0.25.0",
+    "zod": "^3.23.8"
+  }
+}
