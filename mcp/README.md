@@ -1,17 +1,73 @@
 # PantryKeeper MCP Server
 
-Connect any **MCP-compatible AI agent** (Antigravity, Claude Desktop, Cursor, etc.) directly to your PantryKeeper PocketBase account so it can check stock, build grocery lists, inspect expiring freezer packs, analyze usage rates, and update inventory.
+Connect any **MCP-compatible AI agent** (Antigravity, Claude Desktop, Cursor, or cloud/web clients) directly to your PantryKeeper PocketBase account.
+
+Supports **two transports** sharing the exact same tools ([server.mjs](server.mjs)):
+1. **Remote URL (`Streamable HTTP`)** — [http.mjs](http.mjs) → host at `https://pantry.a13.in/mcp`
+2. **Local subprocess (`stdio`)** — [index.mjs](index.mjs) → launch locally via `node`
 
 ## 1. Install dependencies
 
-```powershell
+```bash
 cd mcp
 npm install
 ```
 
-## 2. Configure your AI client
+---
 
-Add this to your MCP config (e.g., `claude_desktop_config.json` or Antigravity MCP settings):
+## 2. Option A: Hosted Remote URL (`https://pantry.a13.in/mcp`)
+
+Start the HTTP MCP server on your Ubuntu server (`systemd`):
+
+```bash
+sudo tee /etc/systemd/system/pantry-mcp.service > /dev/null <<'EOF'
+[Unit]
+Description=PantryKeeper MCP HTTP Server
+After=network.target pantry.service
+
+[Service]
+Type=simple
+User=blaine
+WorkingDirectory=/home/blaine/pantry2/mcp
+Environment=PANTRY_URL=http://127.0.0.1:8095
+Environment=MCP_HOST=127.0.0.1
+Environment=MCP_PORT=8096
+ExecStart=/usr/bin/node /home/blaine/pantry2/mcp/http.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now pantry-mcp
+```
+
+Proxy `/mcp` on your reverse proxy (e.g., **Caddy**):
+
+```caddyfile
+pantry.a13.in {
+    handle /mcp* {
+        reverse_proxy 127.0.0.1:8096
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8095
+    }
+}
+```
+
+### Connecting an AI client to `https://pantry.a13.in/mcp`
+Each request authenticates into its own isolated PocketBase client—pass one of:
+- `Authorization: Bearer <pocketbase-user-jwt>`
+- `Authorization: Basic <base64(email:password)>`
+- `X-Pantry-Email: <email>` and `X-Pantry-Password: <password>`
+
+Health check: `GET http://127.0.0.1:8096/health`
+
+---
+
+## 3. Option B: Local `stdio` Config
 
 ```json
 {
@@ -29,9 +85,9 @@ Add this to your MCP config (e.g., `claude_desktop_config.json` or Antigravity M
 }
 ```
 
-*(Multi-user safe: every user connects with their own PantryKeeper account credentials and only sees/modifies their own pantry.)*
+---
 
-## 3. Available Tools
+## 4. Available Tools
 
 | Tool | Description |
 |---|---|
