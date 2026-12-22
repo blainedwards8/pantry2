@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
+  pb,
   PantryItemRecord,
+  ItemUnitRecord,
   LocationRecord,
   findItemByUpc,
   getItemUpcs,
   normalizeUpc,
   LOCATION_COLORS,
 } from '../lib/pb';
+import { Esp32PairingPanel } from './Esp32PairingPanel';
 import {
   ScanBarcode,
   Camera,
@@ -198,6 +201,99 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
         return;
       }
       lastScanRef.current = { code, time: now };
+
+      // Check for unique individualized pack QR code (e.g. "UNIT:AB12CD")
+      if (code.toUpperCase().startsWith('UNIT:')) {
+        try {
+          const unitRecord = await pb
+            .collection('item_units')
+            .getFirstListItem<ItemUnitRecord>(`code = "${code.replace(/"/g, '')}"`);
+          const parentItem = items.find((i) => i.id === unitRecord.item);
+          if (!parentItem) {
+            playBeep('warning');
+            setStatusMessage({
+              type: 'warning',
+              text: `Pack tag "${code}" references an item that wasn't found.`,
+            });
+            return;
+          }
+
+          setUnrecognizedUpc(null);
+          if (scannerMode === 'manual') {
+            playBeep('success');
+            openManualEditorForItem(parentItem, code);
+            setStatusMessage({
+              type: 'info',
+              text: `Scanned pack "${code}" (${parentItem.name}) — ready for manual edit.`,
+            });
+            return;
+          }
+
+          const currentStock = Number(parentItem.in_stock ?? 0);
+          const alreadyConsumed = unitRecord.status === 'consumed';
+
+          if (singleAction === 'remove' && alreadyConsumed) {
+            playBeep('warning');
+            setStatusMessage({
+              type: 'warning',
+              text: `Pack "${code}" (${parentItem.name}) was already marked as consumed.`,
+            });
+            return;
+          }
+
+          const nextStatus = singleAction === 'add' ? 'in_stock' : 'consumed';
+          await pb.collection('item_units').update(unitRecord.id, {
+            status: nextStatus,
+            consumed_at: nextStatus === 'consumed' ? new Date().toISOString() : '',
+          });
+
+          const shouldChangeStock =
+            (singleAction === 'remove' && !alreadyConsumed) ||
+            (singleAction === 'add' && alreadyConsumed);
+          const nextStock = shouldChangeStock
+            ? Math.max(0, currentStock + (singleAction === 'add' ? 1 : -1))
+            : currentStock;
+
+          if (shouldChangeStock) {
+            await onUpdateItemStock(parentItem, nextStock);
+          }
+
+          playBeep('success');
+          if (navigator.vibrate) navigator.vibrate(60);
+
+          const weightTag =
+            unitRecord.weight && unitRecord.weight > 0
+              ? ` (${unitRecord.weight} ${unitRecord.weight_unit || 'lb'})`
+              : '';
+          const entry: ScanLogEntry = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            timestamp: new Date().toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+            upc: code,
+            itemId: parentItem.id,
+            itemName: `${parentItem.name}${weightTag}`,
+            unit: parentItem.unit || 'pcs',
+            previousStock: currentStock,
+            newStock: nextStock,
+            delta: nextStock - currentStock,
+          };
+          setScanLogs((prev) => [entry, ...prev.slice(0, 19)]);
+          setStatusMessage({
+            type: 'success',
+            text: `${singleAction === 'add' ? 'Restored' : 'Removed'} pack ${code} — "${parentItem.name}"${weightTag} (${currentStock} → ${nextStock})`,
+          });
+        } catch {
+          playBeep('warning');
+          setStatusMessage({
+            type: 'warning',
+            text: `Unique pack QR code "${code}" was not found in your freezer/pantry tags.`,
+          });
+        }
+        return;
+      }
 
       const matchedItem = findItemByUpc(items, code);
 
@@ -1005,6 +1101,9 @@ export const UpcScannerView: React.FC<UpcScannerViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Hardware ESP32 + Inateck BCST-72 Pairing Panel */}
+      <Esp32PairingPanel />
     </div>
   );
 };

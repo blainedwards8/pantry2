@@ -38,6 +38,119 @@ export interface PantryItemRecord {
   };
 }
 
+export interface ScannerRecord {
+  id: string;
+  name: string;
+  token: string;
+  default_action?: 'remove' | 'add';
+  bt_name?: string;
+  last_seen?: string;
+  last_upc?: string;
+  last_item_name?: string;
+  user: string;
+  created: string;
+  updated: string;
+}
+
+export interface ItemUnitRecord {
+  id: string;
+  item: string;
+  code: string;
+  label?: string;
+  weight?: number;
+  weight_unit?: string;
+  date_packed?: string;
+  expires_at?: string;
+  status?: 'in_stock' | 'consumed';
+  consumed_at?: string;
+  notes?: string;
+  user: string;
+  created: string;
+  updated: string;
+  expand?: {
+    item?: PantryItemRecord;
+  };
+}
+
+export interface StoragePreset {
+  id: string;
+  label: string;
+  months: number;
+  group: 'freezer' | 'pantry';
+}
+
+export const STORAGE_PRESETS: StoragePreset[] = [
+  { id: 'beef_steaks', label: 'Beef steaks / roasts (Freezer · 12 mo)', months: 12, group: 'freezer' },
+  { id: 'beef_ground', label: 'Ground beef (Freezer · 4 mo)', months: 4, group: 'freezer' },
+  { id: 'pork_cuts', label: 'Pork chops / roasts (Freezer · 6 mo)', months: 6, group: 'freezer' },
+  { id: 'pork_bacon', label: 'Bacon / sausage (Freezer · 2 mo)', months: 2, group: 'freezer' },
+  { id: 'poultry_whole', label: 'Chicken / turkey whole (Freezer · 12 mo)', months: 12, group: 'freezer' },
+  { id: 'poultry_pieces', label: 'Chicken pieces (Freezer · 9 mo)', months: 9, group: 'freezer' },
+  { id: 'seafood', label: 'Fish / seafood (Freezer · 6 mo)', months: 6, group: 'freezer' },
+  { id: 'veggies_fruit', label: 'Frozen fruit / veggies (Freezer · 10 mo)', months: 10, group: 'freezer' },
+  { id: 'canned_home', label: 'Home-canned jars (Pantry · 12 mo)', months: 12, group: 'pantry' },
+  { id: 'canned_acid', label: 'Canned tomatoes / peaches (Pantry · 18 mo)', months: 18, group: 'pantry' },
+  { id: 'freezer_short', label: 'General freezer short (3 mo)', months: 3, group: 'freezer' },
+  { id: 'freezer_long', label: 'General freezer long (12 mo)', months: 12, group: 'freezer' },
+];
+
+export function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addMonthsToDate(dateStr: string, months: number): string {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return '';
+  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+  dt.setMonth(dt.getMonth() + months);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatShortDate(dateStr?: string): string {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return dateStr;
+  return `${parts[1]}/${parts[2]}/${String(parts[0]).slice(-2)}`;
+}
+
+export function guessStoragePresetId(itemName?: string): string {
+  const lower = (itemName || '').toLowerCase();
+  if (/steak|ribeye|sirloin|roast|brisket|beef/.test(lower)) {
+    return /ground|hamburger|burger/.test(lower) ? 'beef_ground' : 'beef_steaks';
+  }
+  if (/bacon|sausage/.test(lower)) return 'pork_bacon';
+  if (/pork|chop|ham|tenderloin/.test(lower)) return 'pork_cuts';
+  if (/chicken|turkey|poultry/.test(lower)) {
+    return /whole/.test(lower) ? 'poultry_whole' : 'poultry_pieces';
+  }
+  if (/fish|salmon|shrimp|cod|trout/.test(lower)) return 'seafood';
+  if (/peach|tomato|jar|can|jam|sauce|salsa|pickle/.test(lower)) return 'canned_acid';
+  return 'beef_steaks';
+}
+
+export function generateShortCode(prefix: 'UNIT' | 'PANTRY'): string {
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let suffix = '';
+  const bytes = new Uint8Array(6);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  for (let i = 0; i < bytes.length; i++) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `${prefix}:${suffix}`;
+}
+
 export function normalizeUpc(raw: string): string {
   return raw.trim().replace(/\s+/g, '');
 }

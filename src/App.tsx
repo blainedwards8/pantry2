@@ -10,6 +10,7 @@ import {
 } from './lib/pb';
 import { AuthView } from './components/AuthView';
 import { ItemModal } from './components/ItemModal';
+import { LabelPrinterModal } from './components/LabelPrinterModal';
 import { LocationsManager } from './components/LocationsManager';
 import { UpcScannerView } from './components/UpcScannerView';
 import {
@@ -22,6 +23,7 @@ import {
   LogOut,
   Pencil,
   Trash2,
+  Printer,
   AlertTriangle,
   CheckCircle2,
   XCircle,
@@ -52,6 +54,7 @@ export default function App() {
 
   // Modal state
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
+  const [labelModalItem, setLabelModalItem] = useState<PantryItemRecord | null>(null);
   const [editingItem, setEditingItem] = useState<PantryItemRecord | null>(null);
   const [prefilledUpc, setPrefilledUpc] = useState<string | null>(null);
 
@@ -852,6 +855,14 @@ export default function App() {
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
+                              onClick={() => setLabelModalItem(item)}
+                              className="p-1.5 rounded-xl text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
+                              title="Print QR Labels / Meat Pack Tags"
+                            >
+                              <Printer className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setEditingItem(item);
                                 setPrefilledUpc(null);
@@ -1142,6 +1153,15 @@ export default function App() {
             ? selectedLocationId
             : locations[0]?.id
         }
+      />
+
+      {/* Brother QL-1110NWBC Thermal QR Label & Meat Pack Tag Printer */}
+      <LabelPrinterModal
+        isOpen={!!labelModalItem}
+        item={labelModalItem}
+        onClose={() => setLabelModalItem(null)}
+        onAttachCodeToItem={handleAttachUpcToItem}
+        onStockChanged={handleUpdateItemStock}
       />
     </div>
   );
