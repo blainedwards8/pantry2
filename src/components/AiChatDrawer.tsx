@@ -23,12 +23,15 @@ interface ChatMessage {
   content: string;
 }
 
+type ThinkingMode = 'low' | 'off' | 'default';
+
 interface ChatConfig {
   baseUrl: string;
   apiMode: 'llamacpp' | 'openwebui';
   apiKey: string;
   model: string;
   includeContext: boolean;
+  thinkingMode: ThinkingMode;
 }
 
 const STORAGE_KEY = 'pantry_ai_chat_config';
@@ -39,6 +42,7 @@ const DEFAULT_CONFIG: ChatConfig = {
   apiKey: '',
   model: '',
   includeContext: true,
+  thinkingMode: 'low',
 };
 
 function loadConfig(): ChatConfig {
@@ -207,6 +211,19 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({ items, locations }) 
       };
       if (config.model.trim()) {
         body.model = config.model.trim();
+      }
+      if (config.thinkingMode === 'low') {
+        body.reasoning_effort = 'low';
+        body.chat_template_kwargs = { reasoning_effort: 'low' };
+        if (config.apiMode === 'llamacpp') {
+          body.reasoning_budget_tokens = 256;
+        }
+      } else if (config.thinkingMode === 'off') {
+        body.reasoning_effort = 'none';
+        body.chat_template_kwargs = { enable_thinking: false };
+        if (config.apiMode === 'llamacpp') {
+          body.reasoning_budget_tokens = 0;
+        }
       }
 
       const res = await fetch(`${cleanBase}${chatPath}`, {
@@ -387,6 +404,23 @@ export const AiChatDrawer: React.FC<AiChatDrawerProps> = ({ items, locations }) 
                     className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
                   />
                 )}
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Thinking</label>
+                <select
+                  value={config.thinkingMode}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      thinkingMode: e.target.value as ThinkingMode,
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs"
+                >
+                  <option value="low">Low (fast, capped)</option>
+                  <option value="off">Off (fastest, no thinking)</option>
+                  <option value="default">Server default</option>
+                </select>
               </div>
               <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer pt-0.5">
                 <input
